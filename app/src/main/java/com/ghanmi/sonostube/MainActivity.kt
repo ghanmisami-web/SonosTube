@@ -17,15 +17,17 @@ import com.ghanmi.sonostube.ui.theme.SonosTubeTheme
 class MainActivity : ComponentActivity() {
 
     private val repo get() = SonosTubeApp.instance.sonos
-    private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        repo.refresh()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val needed = listOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.NEARBY_WIFI_DEVICES)
+                .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+            if (needed.isNotEmpty()) permissions.launch(needed.toTypedArray())
         }
         setContent { SonosTubeTheme { AppRoot() } }
     }
