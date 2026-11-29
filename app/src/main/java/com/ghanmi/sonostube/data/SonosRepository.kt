@@ -1,0 +1,333 @@
+package com.ghanmi.sonostube.data
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import com.ghanmi.sonostube.sonos.MediaEntry
+import com.ghanmi.sonostube.sonos.NowPlaying
+import com.ghanmi.sonostube.sonos.PlayMode
+import com.ghanmi.sonostube.sonos.RepeatMode
+import com.ghanmi.sonostube.sonos.SonosClient
+import com.ghanmi.sonostube.sonos.SonosGroup
+import com.ghanmi.sonostube.sonos.SonosPlayer
+import com.ghanmi.sonostube.sonos.SsdpDiscovery
+import com.ghanmi.sonostube.sonos.YouTubeMusicOnSonos
+import com.ghanmi.sonostube.youtube.YtItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+enum class DiscoveryState { IDLE, SEARCHING, FOUND, NONE_FOUND, NO_WIFI }
+
+/**
+ * Single source of truth for the Sonos household: discovery, selected group,
+ * live now-playing state (polled), queue and commands.
+ */
+class SonosRepository(
+    private val context: Context,
+    private val prefs: AppPrefs,
+) {
+    val client = SonosClient()
+    val ytm = YouTubeMusicOnSonos(client)
+    private val ssdp = SsdpDiscovery(context)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val commandLock = Mutex()
+
+    private val _groups = MutableStateFlow<List<SonosGroup>>(emptyList())
+    val groups: StateFlow<List<SonosGroup>> = _groups.asStateFlow()
+
+    private val _selectedUuid = MutableStateFlow(prefs.lastSpeakerUuid)
+    val selectedUuid: StateFlow<String?> = _selectedUuid.asStateFlow()
+
+    private val _discovery = MutableStateFlow(DiscoveryState.IDLE)
+    val discovery: StateFlow<DiscoveryState> = _discovery.asStateFlow()
+
+    private val _nowPlaying = MutableStateFlow(NowPlaying())
+    val nowPlaying: StateFlow<NowPlaying> = _nowPlaying.asStateFlow()
+
+    private val _queue = MutableStateFlow<List<MediaEntry>>(emptyList())
+    val queue: StateFlow<List<MediaEntry>> = _queue.asStateFlow()
+
+    private val _connected = MutableStateFlow(false)
+    val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    private val _ytmLinked = MutableStateFlow<Boolean?>(null)
+    val ytmLinked: StateFlow<Boolean?> = _ytmLinked.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private var pollJob: Job? = null
+    private var pollers = 0
+    private var lastQueueTrack = -1
+
+    init {
+        watchNetwork()
+    }
+
+    /** The group that contains the selected player (commands go to its coordinator). */
+    fun selectedGroup(): SonosGroup? {
+        val uuid = _selectedUuid.value ?: return null
+        return _groups.value.firstOrNull { g -> g.members.any { it.uuid == uuid } }
+    }
+
+    private fun emit(msg: String) { _messages.tryEmit(msg) }
+
+    // ------------------------------------------------------------ discovery
+
+    fun refresh() = scope.launch { discover() }
+
+    suspend fun discover() {
+        if (!isOnWifi()) {
+            _discovery.value = DiscoveryState.NO_WIFI
+            _connected.value = false
+            return
+        }
+        _discovery.value = DiscoveryState.SEARCHING
+        val ips = LinkedHashSet<String>()
+        runCatching { ips += ssdp.discover() }
+        prefs.lastSpeakerIp?.let { ips += it }
+        // Also re-use players we already know (helps when multicast is filtered by the router)
+        _groups.value.flatMap { it.members }.forEach { ips += it.ip }
+
+        var topo: List<SonosGroup>? = null
+        for (ip in ips) {
+            topo = runCatching { client.topology(ip) }.getOrNull()
+            if (!topo.isNullOrEmpty()) break
+        }
+        if (topo.isNullOrEmpty()) {
+            _groups.value = emptyList()
+            _connected.value = false
+            _discovery.value = DiscoveryState.NONE_FOUND
+            return
+        }
+        _groups.value = topo
+        _discovery.value = DiscoveryState.FOUND
+        val all = topo.flatMap { it.members }
+        val sel = _selectedUuid.value
+        if (sel == null || all.none { it.uuid == sel }) {
+            select(all.first())
+        } else {
+            all.firstOrNull { it.uuid == sel }?.let { prefs.lastSpeakerIp = it.ip }
+            _connected.value = true
+            checkYtmLink()
+        }
+    }
+
+    private suspend fun reloadTopology() {
+        val any = selectedGroup()?.coordinator?.ip ?: _groups.value.firstOrNull()?.coordinator?.ip ?: return
+        runCatching { client.topology(any) }.onSuccess { if (it.isNotEmpty()) _groups.value = it }
+    }
+
+    fun select(player: SonosPlayer) {
+        _selectedUuid.value = player.uuid
+        prefs.lastSpeakerUuid = player.uuid
+        prefs.lastSpeakerIp = player.ip
+        _connected.value = true
+        lastQueueTrack = -1
+        scope.launch { checkYtmLink(force = true); pollOnce() }
+    }
+
+    private suspend fun checkYtmLink(force: Boolean = false) {
+        val c = selectedGroup()?.coordinator ?: return
+        _ytmLinked.value = runCatching { ytm.linkStatus(c, force).linked }.getOrNull()
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun watchNetwork() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+        cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch { delay(1500); discover() }
+            }
+            override fun onLost(network: Network) {
+                _connected.value = false
+                _discovery.value = DiscoveryState.NO_WIFI
+                emit("Wi-Fi disconnected — Sonos control paused")
+            }
+        })
+    }
+
+    // ------------------------------------------------------------ polling
+
+    /** Call from screens/services that need live state; balanced by [stopPolling]. */
+    @Synchronized
+    fun startPolling() {
+        pollers++
+        if (pollJob?.isActive == true) return
+        pollJob = scope.launch {
+            var failures = 0
+            while (isActive) {
+                val ok = pollOnce()
+                failures = if (ok) 0 else failures + 1
+                if (failures == 3) {
+                    _connected.value = false
+                    emit("Speaker not responding — reconnecting…")
+                    discover()
+                }
+                delay(if (failures > 3) 5000 else 1000)
+            }
+        }
+    }
+
+    @Synchronized
+    fun stopPolling() {
+        pollers = (pollers - 1).coerceAtLeast(0)
+        if (pollers == 0) { pollJob?.cancel(); pollJob = null }
+    }
+
+    private suspend fun pollOnce(): Boolean {
+        val g = selectedGroup() ?: return false
+        return try {
+            val np = client.nowPlaying(g.coordinator, g.members)
+            _nowPlaying.value = np
+            _connected.value = true
+            if (np.trackNumber != lastQueueTrack) {
+                lastQueueTrack = np.trackNumber
+                refreshQueue()
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    suspend fun refreshQueue() {
+        val g = selectedGroup() ?: return
+        runCatching { client.queue(g.coordinator) }.onSuccess { _queue.value = it }
+    }
+
+    // ------------------------------------------------------------ commands
+
+    private fun command(label: String, block: suspend (SonosGroup) -> Unit) = scope.launch {
+        val g = selectedGroup()
+        if (g == null) { emit("Select a Sonos speaker first"); return@launch }
+        commandLock.withLock {
+            try {
+                block(g)
+                pollOnce()
+            } catch (e: Exception) {
+                emit("$label: ${e.message}")
+            }
+        }
+    }
+
+    fun playPause() = command("Play/Pause") { g ->
+        if (_nowPlaying.value.isPlaying) client.pause(g.coordinator) else client.play(g.coordinator)
+    }
+    fun play() = command("Play") { client.play(it.coordinator) }
+    fun pause() = command("Pause") { client.pause(it.coordinator) }
+    fun next() = command("Next") { client.next(it.coordinator) }
+    fun previous() = command("Previous") { client.previous(it.coordinator) }
+    fun seek(ms: Long) = command("Seek") { client.seek(it.coordinator, ms) }
+
+    fun setVolume(v: Int) {
+        _nowPlaying.value = _nowPlaying.value.copy(volume = v)
+        command("Volume") { client.setGroupVolume(it.coordinator, it.members, v) }
+    }
+
+    fun adjustVolume(delta: Int) = setVolume((_nowPlaying.value.volume + delta).coerceIn(0, 100))
+
+    fun setPlayerVolume(p: SonosPlayer, v: Int) = scope.launch {
+        runCatching { client.setVolume(p, v) }.onFailure { emit("Volume: ${it.message}") }
+    }
+
+    suspend fun playerVolume(p: SonosPlayer): Int = runCatching { client.volume(p) }.getOrDefault(0)
+
+    fun toggleShuffle() = command("Shuffle") { g ->
+        val m = _nowPlaying.value.playMode
+        client.setPlayMode(g.coordinator, m.copy(shuffle = !m.shuffle))
+    }
+
+    fun cycleRepeat() = command("Repeat") { g ->
+        val m = _nowPlaying.value.playMode
+        val r = when (m.repeat) { RepeatMode.OFF -> RepeatMode.ALL; RepeatMode.ALL -> RepeatMode.ONE; RepeatMode.ONE -> RepeatMode.OFF }
+        client.setPlayMode(g.coordinator, PlayMode(m.shuffle, r))
+    }
+
+    fun playQueueIndex(index: Int) = command("Queue") { client.playQueueTrack(it.coordinator, index + 1) }
+
+    fun removeFromQueue(index: Int) = command("Queue") {
+        client.removeFromQueue(it.coordinator, index + 1); refreshQueue()
+    }
+
+    fun clearQueue() = command("Queue") { client.clearQueue(it.coordinator); refreshQueue() }
+
+    // ------------------------------------------------------------ YouTube Music on Sonos
+
+    /** Replace the queue with [tracks] and start at [start]. Sonos streams via its linked YTM account. */
+    fun playYouTube(tracks: List<YtItem>, start: Int = 0) = command("YouTube Music") { g ->
+        val link = ytm.linkStatus(g.coordinator)
+        _ytmLinked.value = link.linked
+        if (!link.linked) emit("YouTube Music isn't linked in the Sonos app — trying anyway")
+        val items = tracks.map { ytm.trackItem(it.id, it.title, it.subtitle, "", link.serial) }
+        client.replaceQueueAndPlay(g.coordinator, items, start)
+        lastQueueTrack = -1
+        refreshQueue()
+        delay(2500)
+        val np = client.nowPlaying(g.coordinator, g.members)
+        if (!np.isPlaying && np.state != com.ghanmi.sonostube.sonos.TransportState.PAUSED) {
+            emit("Sonos could not start this title. Check that YouTube Music is added in the Sonos app.")
+        }
+    }
+
+    fun enqueueYouTube(tracks: List<YtItem>, asNext: Boolean) = command("Add to queue") { g ->
+        val link = ytm.linkStatus(g.coordinator)
+        for (t in tracks) {
+            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", link.serial)
+            client.addToQueue(g.coordinator, uri, meta, asNext)
+        }
+        refreshQueue()
+        emit(if (tracks.size == 1) "Added to queue" else "Added ${tracks.size} tracks")
+    }
+
+    // ------------------------------------------------------------ Sonos library
+
+    suspend fun favorites(): List<MediaEntry> {
+        val c = selectedGroup()?.coordinator ?: return emptyList()
+        return client.favorites(c)
+    }
+
+    suspend fun sonosPlaylists(): List<MediaEntry> {
+        val c = selectedGroup()?.coordinator ?: return emptyList()
+        return client.sonosPlaylists(c)
+    }
+
+    fun playFavorite(e: MediaEntry) = command("Favorite") { client.playFavorite(it.coordinator, e); refreshQueue() }
+    fun playSonosPlaylist(e: MediaEntry) = command("Playlist") { client.playSonosPlaylist(it.coordinator, e); refreshQueue() }
+
+    // ------------------------------------------------------------ grouping
+
+    fun join(player: SonosPlayer, coordinator: SonosPlayer) = scope.launch {
+        runCatching { client.join(player, coordinator) }
+            .onFailure { emit("Group: ${it.message}") }
+        delay(800); reloadTopology()
+    }
+
+    fun ungroup(player: SonosPlayer) = scope.launch {
+        runCatching { client.leave(player) }
+            .onFailure { emit("Ungroup: ${it.message}") }
+        delay(800); reloadTopology()
+    }
+}
