@@ -14,6 +14,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Unpack uploaded source (one-time bootstrap)
+        run: |
+          if [ -f source.zip ]; then
+            unzip -o -q source.zip -x '.github/*'
+            git rm -q --cached source.zip || true
+            rm -f source.zip
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -q -m "Add SonosTube source"
+            git push
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
