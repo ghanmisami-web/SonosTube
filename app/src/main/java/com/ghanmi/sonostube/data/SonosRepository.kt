@@ -12,6 +12,7 @@ import com.ghanmi.sonostube.sonos.RepeatMode
 import com.ghanmi.sonostube.sonos.SonosClient
 import com.ghanmi.sonostube.sonos.SonosGroup
 import com.ghanmi.sonostube.sonos.SonosPlayer
+import com.ghanmi.sonostube.sonos.SonosException
 import com.ghanmi.sonostube.sonos.SsdpDiscovery
 import com.ghanmi.sonostube.sonos.YouTubeMusicOnSonos
 import com.ghanmi.sonostube.youtube.YtItem
@@ -251,10 +252,22 @@ class SonosRepository(
     }
 
     fun playPause() = command("Play/Pause") { g ->
-        if (_nowPlaying.value.isPlaying) client.pause(g.coordinator) else client.play(g.coordinator)
+        if (_nowPlaying.value.isPlaying) pauseOrStop(g) else client.play(g.coordinator)
     }
     fun play() = command("Play") { client.play(it.coordinator) }
-    fun pause() = command("Pause") { client.pause(it.coordinator) }
+    fun pause() = command("Pause") { pauseOrStop(it) }
+
+    private suspend fun pauseOrStop(g: SonosGroup) {
+        if (_nowPlaying.value.isLiveInput) {
+            emit("TV / line-in audio can't be paused. Pick something to play instead.")
+            return
+        }
+        try {
+            client.pause(g.coordinator)
+        } catch (e: Exception) {
+            client.stop(g.coordinator) // some sources (radio) only support Stop
+        }
+    }
     fun next() = command("Next") { client.next(it.coordinator) }
     fun previous() = command("Previous") { client.previous(it.coordinator) }
     fun seek(ms: Long) = command("Seek") { client.seek(it.coordinator, ms) }
@@ -293,30 +306,55 @@ class SonosRepository(
 
     // ------------------------------------------------------------ YouTube Music on Sonos
 
+    /**
+     * Adds a YouTube Music track, finding the Sonos account serial (sn) that works for this household.
+     * New Sonos firmware no longer publishes it locally, so we try the known one first, then probe.
+     */
+    private suspend fun addYtm(c: SonosPlayer, t: YtItem, asNext: Boolean): Boolean {
+        val link = ytm.linkStatus(c)
+        val known = listOfNotNull(prefs.ytmSerial, link.serial.takeIf { link.linked })
+        val candidates = (known + (0..15).map { it.toString() }).distinct()
+        var lastError: Exception? = null
+        for (sn in candidates) {
+            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", sn, link.flags)
+            try {
+                client.addToQueue(c, uri, meta, asNext)
+                if (prefs.ytmSerial != sn) prefs.ytmSerial = sn
+                _ytmLinked.value = true
+                return true
+            } catch (e: Exception) {
+                lastError = e
+                if (prefs.ytmSerial == sn) prefs.ytmSerial = null
+            }
+        }
+        throw SonosException(
+            "Sonos refused YouTube Music (${lastError?.message}). In the Sonos app add YouTube Music: " +
+                "Settings → Services & Voice → Add a service → YouTube Music, then try again."
+        )
+    }
+
     /** Replace the queue with [tracks] and start at [start]. Sonos streams via its linked YTM account. */
     fun playYouTube(tracks: List<YtItem>, start: Int = 0) = command("YouTube Music") { g ->
-        val link = ytm.linkStatus(g.coordinator)
-        _ytmLinked.value = link.linked
-        if (!link.linked) emit("YouTube Music isn't linked in the Sonos app — trying anyway")
-        val items = tracks.map { ytm.trackItem(it.id, it.title, it.subtitle, "", link.serial) }
-        client.replaceQueueAndPlay(g.coordinator, items, start)
+        if (tracks.isEmpty()) return@command
+        val c = g.coordinator
+        val begin = start.coerceIn(0, tracks.lastIndex)
+        client.clearQueue(c)
+        addYtm(c, tracks[begin], false)
+        client.useQueue(c)
+        client.play(c)
         lastQueueTrack = -1
+        for (t in tracks.drop(begin + 1) + tracks.take(begin)) runCatching { addYtm(c, t, false) }
         refreshQueue()
-        delay(2500)
-        val np = client.nowPlaying(g.coordinator, g.members)
-        if (!np.isPlaying && np.state != com.ghanmi.sonostube.sonos.TransportState.PAUSED) {
-            emit("Sonos could not start this title. Check that YouTube Music is added in the Sonos app.")
-        }
     }
 
     fun enqueueYouTube(tracks: List<YtItem>, asNext: Boolean) = command("Add to queue") { g ->
-        val link = ytm.linkStatus(g.coordinator)
+        var added = 0
         for (t in tracks) {
-            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", link.serial)
-            client.addToQueue(g.coordinator, uri, meta, asNext)
+            if (added == 0) { addYtm(g.coordinator, t, asNext); added++ }
+            else if (runCatching { addYtm(g.coordinator, t, asNext) }.isSuccess) added++
         }
         refreshQueue()
-        emit(if (tracks.size == 1) "Added to queue" else "Added ${tracks.size} tracks")
+        emit(if (added == 1) "Added to queue" else "Added $added tracks")
     }
 
     // ------------------------------------------------------------ Sonos library

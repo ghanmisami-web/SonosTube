@@ -67,6 +67,9 @@ class AppPrefs(context: Context) {
     var lastSpeakerIp: String?
         get() = prefs.getString("last_ip", null)
         set(v) = prefs.edit().putString("last_ip", v).apply()
+    var ytmSerial: String?
+        get() = prefs.getString("ytm_sn", null)
+        set(v) = prefs.edit().putString("ytm_sn", v).apply()
     var recentSearches: List<String>
         get() = prefs.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() }
         set(v) = prefs.edit().putString("recent", v.take(10).joinToString("\n")).apply()

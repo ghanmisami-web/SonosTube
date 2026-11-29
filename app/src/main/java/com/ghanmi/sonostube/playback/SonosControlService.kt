@@ -135,13 +135,10 @@ class SonosControlService : Service() {
         )
         volumeProvider.currentVolume = np.volume
         val n = buildNotification(np)
-        if (np.isPlaying && !foreground) goForeground(n)
+        // Like Spotify: keep the controls (notification + lock screen) alive while something is loaded,
+        // playing or paused, even when the app is closed. Sonos keeps playing on its own regardless.
+        if (!foreground) goForeground(n)
         else getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
-        if (!np.isPlaying && foreground) {
-            // Paused: let the user dismiss the notification, keep controls available.
-            stopForeground(STOP_FOREGROUND_DETACH)
-            foreground = false
-        }
     }
 
     private suspend fun loadArt(url: String): Bitmap? = try {
@@ -164,6 +161,7 @@ class SonosControlService : Service() {
             .setContentIntent(contentIntent())
             .setDeleteIntent(actionIntent(ACTION_STOP))
             .setOnlyAlertOnce(true)
+            .setOngoing(np.isPlaying)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_previous), "Previous", actionIntent(ACTION_PREV)).build())
@@ -190,6 +188,11 @@ class SonosControlService : Service() {
                 setShowBadge(false)
             }
         )
+    }
+
+    /** Swiping the app away from Recents must not stop the controls. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

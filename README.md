@@ -49,8 +49,8 @@ Key flows:
    On-demand playback on Sonos requires **YouTube Music Premium** (Sonos/Google rule). Optional but helpful:
    save one YouTube Music song as a Sonos Favorite (used for account detection on newer firmware).
 2. **YouTube Data API key** (free): console.cloud.google.com → new project → *APIs & Services → Library* →
-   enable **YouTube Data API v3** → *Credentials → Create credentials → API key*. Recommended: restrict it to
-   *YouTube Data API v3* and to *Android apps* (package `com.ghanmi.sonostube`, plus `.debug` for the debug build).
+   enable **YouTube Data API v3** → *Credentials → Create credentials → API key*. Recommended: under *API restrictions*
+   select only *YouTube Data API v3*; leave *Application restrictions* on **None** (an Android-app restriction breaks search).
    Paste it in the app: **Library → Settings → Add key**. It is stored encrypted (Android Keystore).
    Default quota is 10,000 units/day ≈ 100 searches/day (search = 100 units).
 3. Phone and Sonos on the **same Wi-Fi** (not a guest/isolated network).

@@ -157,8 +157,14 @@ class SonosClient(val soap: SoapClient = SoapClient()) {
             "TRANSITIONING" -> TransportState.TRANSITIONING
             else -> TransportState.UNKNOWN
         }
+        val uri = pos["TrackURI"].orEmpty()
+        val special = when {
+            uri.startsWith("x-sonos-htastream:") -> "TV"
+            uri.startsWith("x-rincon-stream:") -> "Line-in"
+            else -> null
+        }
         return NowPlaying(
-            title = entry?.title?.takeIf { it.isNotBlank() } ?: stream.orEmpty(),
+            title = special ?: entry?.title?.takeIf { it.isNotBlank() } ?: stream.orEmpty(),
             artist = entry?.artist.orEmpty(),
             album = entry?.album.orEmpty(),
             artUrl = entry?.artUrl,
@@ -230,17 +236,19 @@ class SonosClient(val soap: SoapClient = SoapClient()) {
     suspend fun sonosPlaylists(p: SonosPlayer) = browse(p, "SQ:")
     suspend fun queue(p: SonosPlayer) = browse(p, "Q:0", 500)
 
-    /** Plays a Sonos favorite (stream, track, album or playlist). */
+    /** Plays a Sonos favorite (radio/stream, track, album or playlist). */
     suspend fun playFavorite(c: SonosPlayer, fav: MediaEntry) {
         val uri = fav.uri
-        val isStream = uri.startsWith("x-sonosapi-stream:") || uri.startsWith("x-sonosapi-radio:") ||
-            uri.startsWith("x-rincon-mp3radio:") || uri.startsWith("hls-radio:") ||
-            uri.startsWith("x-sonosapi-hls:") || uri.startsWith("aac:")
-        if (isStream) {
-            setUri(c, uri, fav.metadata)
-            play(c)
-        } else {
-            replaceQueueAndPlay(c, listOf(uri to fav.metadata))
+        val queueFirst = uri.startsWith("x-rincon-cpcontainer:") || uri.startsWith("x-sonos-spotify:") ||
+            uri.startsWith("file:") || uri.startsWith("x-file-cifs:") ||
+            (uri.startsWith("x-sonos-http:") && !fav.upnpClass.contains("audioBroadcast"))
+        val direct: suspend () -> Unit = { setUri(c, uri, fav.metadata); play(c) }
+        val queued: suspend () -> Unit = { replaceQueueAndPlay(c, listOf(uri to fav.metadata)) }
+        try {
+            if (queueFirst) queued() else direct()
+        } catch (e: SonosException) {
+            // Radio stations (Sonos Radio, TuneIn…) must be set directly; containers must be queued.
+            if (queueFirst) direct() else queued()
         }
     }
 

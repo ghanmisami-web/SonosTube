@@ -14,7 +14,7 @@ class YouTubeMusicOnSonos(private val client: SonosClient) {
         private const val DESC = "SA_RINCON${SERVICE_TYPE}_X_#Svc${SERVICE_TYPE}-0-Token"
     }
 
-    data class LinkStatus(val linked: Boolean, val serial: String, val source: String)
+    data class LinkStatus(val linked: Boolean, val serial: String, val source: String, val flags: String = "8224")
 
     @Volatile private var cached: Pair<String, LinkStatus>? = null
 
@@ -39,7 +39,8 @@ class YouTubeMusicOnSonos(private val client: SonosClient) {
             val fav = runCatching { client.favorites(p) }.getOrDefault(emptyList())
                 .firstOrNull { it.uri.contains("sid=$SID") || it.metadata.contains("Svc$SERVICE_TYPE") }
             val sn = fav?.uri?.let { Regex("[?&]sn=(\\d+)").find(it)?.groupValues?.get(1) }
-            if (fav != null) LinkStatus(true, sn ?: "0", "favorites")
+            val flags = fav?.uri?.let { Regex("[?&]flags=(\\d+)").find(it)?.groupValues?.get(1) }
+            if (fav != null) LinkStatus(true, sn ?: "0", "favorites", flags ?: "8224")
             else LinkStatus(false, "0", "not found")
         }
         cached = p.uuid to status
@@ -47,9 +48,9 @@ class YouTubeMusicOnSonos(private val client: SonosClient) {
     }
 
     /** Queue item for a YouTube Music track (YouTube video id). */
-    fun trackItem(videoId: String, title: String, artist: String, album: String, serial: String): Pair<String, String> {
+    fun trackItem(videoId: String, title: String, artist: String, album: String, serial: String, flags: String = "8224"): Pair<String, String> {
         val encoded = "track%3a$videoId"
-        val uri = "x-sonos-http:$encoded?sid=$SID&flags=8224&sn=$serial"
+        val uri = "x-sonos-http:$encoded?sid=$SID&flags=$flags&sn=$serial"
         val meta = "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
             "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" " +
             "xmlns:r=\"urn:schemas-rinconnetworks-com:metadata-1-0/\" " +

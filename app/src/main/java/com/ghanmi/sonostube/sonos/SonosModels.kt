@@ -82,6 +82,8 @@ data class NowPlaying(
 ) {
     val isPlaying: Boolean get() = state == TransportState.PLAYING || state == TransportState.TRANSITIONING
     val isYouTubeMusic: Boolean get() = trackUri.contains("sid=284")
+    /** TV (HDMI/optical) or line-in audio: Sonos can't pause these, only stop/switch source. */
+    val isLiveInput: Boolean get() = trackUri.startsWith("x-sonos-htastream:") || trackUri.startsWith("x-rincon-stream:")
 }
 
 class SonosException(message: String, cause: Throwable? = null) : Exception(message, cause)

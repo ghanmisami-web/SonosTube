@@ -98,6 +98,22 @@ fun LibraryScreen(vm: MainViewModel) {
             }
         }
         item {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+            val exempt = pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+            InfoCard(Icons.Rounded.Info, "Background controls",
+                if (exempt) "Unrestricted — notification and lock-screen controls keep working when the app is closed."
+                else "Allow SonosTube to run in the background so the notification and lock-screen controls stay available after you close the app. " +
+                    "On Xiaomi also enable Autostart (Settings → Apps → SonosTube → Autostart).") {
+                if (!exempt) FilledTonalButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:" + ctx.packageName)))
+                    }
+                }) { Text("Allow background") }
+            }
+        }
+        item {
             InfoCard(Icons.Rounded.Info, "How playback works",
                 "Your Sonos speaker streams each song directly from YouTube Music using the account linked in the official Sonos app " +
                     "(this app never sees your Google password, and no audio passes through your phone). This app searches the catalog, " +
