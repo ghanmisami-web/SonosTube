@@ -194,6 +194,16 @@ fun SpeakersScreen(vm: MainViewModel) {
         items(groups, key = { it.id }) { g ->
             GroupCard(vm, g, selected, onGroup = { groupFor = g })
         }
+        item {
+            val np by vm.sonos.nowPlaying.collectAsState()
+            val tpl by vm.sonos.ytmTemplate.collectAsState()
+            Text(
+                "YouTube Music format: " + (tpl ?: "not learned yet — play any YouTube Music song from the Sonos app") +
+                    "\nCurrent source: " + np.trackUri.ifBlank { "—" },
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
     }
 
     if (ipDialog) {

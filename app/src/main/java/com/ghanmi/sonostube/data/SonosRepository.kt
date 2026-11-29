@@ -13,6 +13,7 @@ import com.ghanmi.sonostube.sonos.SonosClient
 import com.ghanmi.sonostube.sonos.SonosGroup
 import com.ghanmi.sonostube.sonos.SonosPlayer
 import com.ghanmi.sonostube.sonos.SonosException
+import com.ghanmi.sonostube.sonos.YouTubeMusicOnSonos
 import com.ghanmi.sonostube.sonos.SsdpDiscovery
 import com.ghanmi.sonostube.sonos.YouTubeMusicOnSonos
 import com.ghanmi.sonostube.youtube.YtItem
@@ -127,6 +128,7 @@ class SonosRepository(
         }
         _diagnostics.value = log
         _groups.value = topo
+        if (prefs.ytmTemplate == null) scanAllRoomsForYtm()
         _discovery.value = DiscoveryState.FOUND
         val all = topo.flatMap { it.members }
         val sel = _selectedUuid.value
@@ -220,6 +222,7 @@ class SonosRepository(
         return try {
             val np = client.nowPlaying(g.coordinator, g.members)
             _nowPlaying.value = np
+            learnYtm(np.trackUri)
             _connected.value = true
             if (np.trackNumber != lastQueueTrack) {
                 lastQueueTrack = np.trackNumber
@@ -228,6 +231,30 @@ class SonosRepository(
             true
         } catch (e: Exception) {
             false
+        }
+    }
+
+    private val _ytmTemplate = MutableStateFlow(prefs.ytmTemplate)
+    val ytmTemplate: StateFlow<String?> = _ytmTemplate.asStateFlow()
+
+    /** Captures the real YouTube Music URI format from a song started in the Sonos app. */
+    private fun learnYtm(uri: String) {
+        if (!uri.contains("sid=${YouTubeMusicOnSonos.SID}")) return
+        val tpl = ytm.templateFrom(uri) ?: return
+        if (tpl != prefs.ytmTemplate) {
+            prefs.ytmTemplate = tpl
+            prefs.ytmSerial = null
+            _ytmTemplate.value = tpl
+            _ytmLinked.value = true
+            emit("Learned your Sonos YouTube Music format — search playback is ready")
+        }
+    }
+
+    /** Checks every room (not only the selected one) for a YouTube Music track to learn from. */
+    fun scanAllRoomsForYtm() = scope.launch {
+        for (g in _groups.value) {
+            runCatching { client.nowPlaying(g.coordinator, listOf(g.coordinator)) }
+                .onSuccess { learnYtm(it.trackUri) }
         }
     }
 
@@ -311,6 +338,12 @@ class SonosRepository(
      * New Sonos firmware no longer publishes it locally, so we try the known one first, then probe.
      */
     private suspend fun addYtm(c: SonosPlayer, t: YtItem, asNext: Boolean): Boolean {
+        val tpl = prefs.ytmTemplate
+        if (tpl != null) {
+            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", "", template = tpl)
+            client.addToQueue(c, uri, meta, asNext)
+            return true
+        }
         val link = ytm.linkStatus(c)
         val known = listOfNotNull(prefs.ytmSerial, link.serial.takeIf { link.linked })
         val candidates = (known + (0..15).map { it.toString() }).distinct()
@@ -328,8 +361,9 @@ class SonosRepository(
             }
         }
         throw SonosException(
-            "Sonos refused YouTube Music (${lastError?.message}). In the Sonos app add YouTube Music: " +
-                "Settings → Services & Voice → Add a service → YouTube Music, then try again."
+            "Sonos refused the track (${lastError?.message}). One-time setup: in the official Sonos app make sure " +
+                "YouTube Music is added, play ANY YouTube Music song on any room, then come back here — SonosTube " +
+                "learns your system's format automatically."
         )
     }
 

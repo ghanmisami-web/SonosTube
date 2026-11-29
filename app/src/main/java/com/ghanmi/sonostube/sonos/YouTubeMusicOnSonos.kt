@@ -47,10 +47,25 @@ class YouTubeMusicOnSonos(private val client: SonosClient) {
         return status
     }
 
+    /**
+     * Learns the exact YouTube Music track-URI format this Sonos system uses from a track that is
+     * really playing (started from the official Sonos app). Returns a template with {ID} or null.
+     */
+    fun templateFrom(trackUri: String): String? {
+        if (!trackUri.contains("sid=$SID")) return null
+        val m = Regex("(%3a|:)([A-Za-z0-9_-]{11})(?=[.?%&]|$)").findAll(trackUri).lastOrNull() ?: return null
+        val g = m.groups[2] ?: return null
+        return trackUri.substring(0, g.range.first) + "{ID}" + trackUri.substring(g.range.last + 1)
+    }
+
     /** Queue item for a YouTube Music track (YouTube video id). */
-    fun trackItem(videoId: String, title: String, artist: String, album: String, serial: String, flags: String = "8224"): Pair<String, String> {
-        val encoded = "track%3a$videoId"
-        val uri = "x-sonos-http:$encoded?sid=$SID&flags=$flags&sn=$serial"
+    fun trackItem(
+        videoId: String, title: String, artist: String, album: String, serial: String,
+        flags: String = "8224", template: String? = null,
+    ): Pair<String, String> {
+        val uri = template?.replace("{ID}", videoId)
+            ?: "x-sonos-http:track%3a$videoId?sid=$SID&flags=$flags&sn=$serial"
+        val encoded = uri.substringAfter(':').substringBefore('?')
         val meta = "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
             "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" " +
             "xmlns:r=\"urn:schemas-rinconnetworks-com:metadata-1-0/\" " +
