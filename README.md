@@ -80,6 +80,19 @@ foreground service (media playback). `ACCESS_LOCAL_NETWORK` is declared for Andr
 targeting SDK 37; this app targets 35). Cleartext HTTP is allowed only because the Sonos control API is plain
 HTTP on the LAN; all internet traffic is HTTPS.
 
+## Verified limitation (from a real Sonos S2 system, Nov 2026)
+
+Diagnostics from a real household showed the YouTube Music item Sonos plays looks like
+`x-sonos-http:ALkSOiGB…KMcXGNdXG.mp4?sid=284&flags=8&sn=9`: the ID is an **opaque token issued by
+Google's YouTube Music service for Sonos**, not a YouTube video ID, and it cannot be derived from one.
+Only the official Sonos app (holding the household's service credentials) can obtain these IDs.
+Therefore **no third-party app can make Sonos play an arbitrary YouTube Music search result** without
+extracting Sonos' private credentials, which SonosTube does not do.
+
+What SonosTube does instead: plays/queues any YouTube Music song, album or playlist saved as a **Sonos Favorite**
+(plus full transport, volume, grouping, queue control); search results hand off to the Sonos app (name copied
+to clipboard) so you can ♥ them once, after which they play from SonosTube.
+
 ## Limitations (honest list)
 
 - Requires YouTube Music linked in the Sonos app (and Premium for on-demand tracks). The app cannot link it for you:

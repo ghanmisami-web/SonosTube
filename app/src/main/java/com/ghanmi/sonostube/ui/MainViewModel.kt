@@ -134,13 +134,19 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    // ---- Playback shortcuts
-    fun playSong(item: YtItem, context: List<YtItem>) {
-        val songs = context.filter { it.kind == ResultKind.SONG }
-        val idx = songs.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-        sonos.playYouTube(if (songs.isEmpty()) listOf(item) else songs, idx)
-    }
+    // ---- Playback hand-off
+    // Sonos only plays YouTube Music items whose (opaque) IDs come from Google's Sonos service, which only the
+    // official Sonos app can obtain. So search results are handed to the Sonos app; once saved as a Sonos
+    // Favorite they appear in SonosTube's Library and play from here.
+    private val _handoff = MutableStateFlow<String?>(null)
+    val handoff: StateFlow<String?> = _handoff.asStateFlow()
 
-    fun playNext(item: YtItem) = sonos.enqueueYouTube(listOf(item), asNext = true)
-    fun addToQueue(item: YtItem) = sonos.enqueueYouTube(listOf(item), asNext = false)
+    fun playSong(item: YtItem, @Suppress("UNUSED_PARAMETER") context: List<YtItem> = emptyList()) {
+        _handoff.value = listOf(item.title, item.subtitle).filter { it.isNotBlank() && it != "Artist" }.joinToString(" ")
+    }
+    fun handoffCollection(title: String) { _handoff.value = title }
+    fun dismissHandoff() { _handoff.value = null }
+
+    fun playNext(item: YtItem) = playSong(item)
+    fun addToQueue(item: YtItem) = playSong(item)
 }

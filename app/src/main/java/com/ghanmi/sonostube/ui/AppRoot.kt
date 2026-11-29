@@ -28,12 +28,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+
+fun openSonosApp(ctx: android.content.Context, query: String) {
+    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Song", query))
+    val pm = ctx.packageManager
+    val intent = listOf("com.sonos.acr2", "com.sonos.acr").firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) }
+        ?: android.content.Intent(android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.sonos.acr2"))
+    runCatching { ctx.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
@@ -62,6 +73,30 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) { vm.sonos.messages.collect { snackbar.showSnackbar(it) } }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { vm.loadLibrary() }
+    }
+    val handoff by vm.handoff.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    handoff?.let { query ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.dismissHandoff() },
+            title = { Text("Save it in the Sonos app") },
+            text = {
+                Text("Sonos only plays YouTube Music items picked inside the official Sonos app. " +
+                    "Tap Open Sonos, paste in Sonos Search (the name is copied), then tap ♥ Add to Sonos Favorites. " +
+                    "Come back here: it appears in Home and Library and plays from SonosTube.\n\n“$query”")
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    vm.dismissHandoff()
+                    openSonosApp(ctx, query)
+                }) { Text("Open Sonos") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { vm.dismissHandoff() }) { Text("Cancel") } },
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

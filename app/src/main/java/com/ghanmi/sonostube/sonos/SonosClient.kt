@@ -250,7 +250,12 @@ class SonosClient(val soap: SoapClient = SoapClient()) {
 
     /** Plays a Sonos favorite (radio/stream, track, album or playlist). */
     suspend fun playFavorite(c: SonosPlayer, fav: MediaEntry) {
-        val uri = fav.uri
+        val itemId = Regex("<item id=\"([^\"]+)\"").find(fav.metadata)?.groupValues?.get(1)
+        val sid = Regex("SA_RINCON(\\d+)_").find(fav.metadata)?.groupValues?.get(1)?.toIntOrNull()?.div(256)
+        val uri = fav.uri.ifBlank {
+            if (itemId == null) throw SonosException("This favorite can only be started from the Sonos app")
+            "x-rincon-cpcontainer:$itemId" + (sid?.let { "?sid=$it" } ?: "")
+        }
         val queueFirst = uri.startsWith("x-rincon-cpcontainer:") || uri.startsWith("x-sonos-spotify:") ||
             uri.startsWith("file:") || uri.startsWith("x-file-cifs:") ||
             (uri.startsWith("x-sonos-http:") && !fav.upnpClass.contains("audioBroadcast"))

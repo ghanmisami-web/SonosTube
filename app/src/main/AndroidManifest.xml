@@ -22,6 +22,12 @@
         android:name="android.permission.ACCESS_LOCAL_NETWORK"
         tools:ignore="UnknownPermission" />
 
+    <!-- To open the official Sonos app (package visibility, Android 11+) -->
+    <queries>
+        <package android:name="com.sonos.acr2" />
+        <package android:name="com.sonos.acr" />
+    </queries>
+
     <application
         android:name=".SonosTubeApp"
         android:allowBackup="false"

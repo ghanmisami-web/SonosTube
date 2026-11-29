@@ -100,7 +100,8 @@ fun HomeScreen(vm: MainViewModel, onOpenSpeakers: () -> Unit, onOpenLibrary: () 
                         "Tip: save one YouTube Music song as a Sonos Favorite so this app can detect the account.")
             }
         } else if (group != null && linked == true) {
-            item { InfoCard(Icons.Rounded.Link, "YouTube Music linked", "Your Sonos household has a YouTube Music account. Search and play away.") }
+            item { InfoCard(Icons.Rounded.Link, "YouTube Music linked",
+                "Play your YouTube Music favorites below. To add songs: tap a search result, find it in the Sonos app and tap ♥ — it appears here automatically.") }
         }
         if (!hasKey) {
             item {
@@ -142,9 +143,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSpeakers: () -> Unit, onOpenLibrary: () 
 }
 
 fun songActions(vm: MainViewModel, t: YtItem) = listOf(
-    RowAction("Play now") { vm.sonos.playYouTube(listOf(t)) },
-    RowAction("Play next") { vm.playNext(t) },
-    RowAction("Add to queue") { vm.addToQueue(t) },
+    RowAction("Find in Sonos app") { vm.playSong(t) },
 )
 
 @Composable
@@ -222,11 +221,8 @@ fun CollectionScreen(vm: MainViewModel) {
                 Text(col.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { if (list.isNotEmpty()) vm.sonos.playYouTube(list) }, enabled = list.isNotEmpty()) {
-                        Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Play all")
-                    }
-                    FilledTonalButton(onClick = { vm.sonos.enqueueYouTube(list, asNext = false) }, enabled = list.isNotEmpty()) {
-                        Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null); Spacer(Modifier.width(6.dp)); Text("Add to queue")
+                    Button(onClick = { vm.handoffCollection(col.title) }) {
+                        Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null); Spacer(Modifier.width(6.dp)); Text("Find in Sonos app")
                     }
                 }
             }
@@ -234,7 +230,7 @@ fun CollectionScreen(vm: MainViewModel) {
         if (tracks.loading) item { Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() } }
         tracks.error?.let { e -> item { CenterMessage(e) } }
         itemsIndexed(list) { i, t ->
-            MediaRow(t.title, t.subtitle, t.thumbnail, onClick = { vm.sonos.playYouTube(list, i) }, actions = songActions(vm, t))
+            MediaRow(t.title, t.subtitle, t.thumbnail, onClick = { vm.playSong(t) }, actions = songActions(vm, t))
         }
     }
 }
