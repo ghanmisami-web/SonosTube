@@ -14,6 +14,8 @@ import com.ghanmi.sonostube.playback.SonosControlService
 import com.ghanmi.sonostube.ui.AppRoot
 import com.ghanmi.sonostube.ui.theme.SonosTubeTheme
 
+const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
 class MainActivity : ComponentActivity() {
 
     private val repo get() = SonosTubeApp.instance.sonos
@@ -25,7 +27,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) {
-            val needed = listOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.NEARBY_WIFI_DEVICES)
+            val needed = (listOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.NEARBY_WIFI_DEVICES) +
+                if (Build.VERSION.SDK_INT >= 36) listOf(LOCAL_NETWORK) else emptyList())
                 .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
             if (needed.isNotEmpty()) permissions.launch(needed.toTypedArray())
         }

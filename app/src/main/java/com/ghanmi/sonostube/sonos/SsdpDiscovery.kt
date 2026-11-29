@@ -54,7 +54,11 @@ class SsdpDiscovery(private val context: Context) {
     suspend fun discover(timeoutMs: Int = 2500): Set<String> {
         val info = wifi()
         if (info == null) { lastLog = "No Wi-Fi network"; return emptySet() }
-        val log = StringBuilder("Phone ${info.address.hostAddress}/${info.prefix} on ${info.ifaceName}. ")
+        val lan = context.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val nearby = android.os.Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES") == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val log = StringBuilder("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), local-network perm: $lan, nearby: $nearby. " +
+            "Phone ${info.address.hostAddress}/${info.prefix} on ${info.ifaceName}. ")
         blocked = false
         val found = LinkedHashSet<String>()
         for (bound in listOf(true, false)) {
