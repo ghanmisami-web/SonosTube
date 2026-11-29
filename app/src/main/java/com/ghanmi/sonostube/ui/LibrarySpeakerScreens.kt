@@ -142,7 +142,9 @@ fun SpeakersScreen(vm: MainViewModel) {
     val groups by vm.sonos.groups.collectAsState()
     val selected by vm.sonos.selectedUuid.collectAsState()
     val discovery by vm.sonos.discovery.collectAsState()
+    val diagnostics by vm.sonos.diagnostics.collectAsState()
     var groupFor by remember { mutableStateOf<SonosGroup?>(null) }
+    var ipDialog by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
@@ -161,10 +163,39 @@ fun SpeakersScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+            if (discovery == DiscoveryState.NONE_FOUND || groups.isEmpty()) {
+                if (diagnostics.isNotBlank()) {
+                    Text(diagnostics, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+                InfoCard(Icons.Rounded.Speaker, "Connect by IP address",
+                    "Find the speaker's IP in the Sonos app: Settings → System → About my system (\"IP address\"), then enter it here.") {
+                    FilledTonalButton(onClick = { ipDialog = true }) { Text("Enter IP address") }
+                }
+            }
         }
         items(groups, key = { it.id }) { g ->
             GroupCard(vm, g, selected, onGroup = { groupFor = g })
         }
+    }
+
+    if (ipDialog) {
+        var ip by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { ipDialog = false },
+            title = { Text("Speaker IP address") },
+            text = {
+                OutlinedTextField(ip, { ip = it }, singleLine = true, label = { Text("e.g. 192.168.1.42") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri))
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.sonos.connectByIp(ip); ipDialog = false },
+                    enabled = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(ip.trim())) { Text("Connect") }
+            },
+            dismissButton = { TextButton(onClick = { ipDialog = false }) { Text("Cancel") } },
+        )
     }
 
     groupFor?.let { g ->

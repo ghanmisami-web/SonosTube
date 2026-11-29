@@ -1,44 +1,96 @@
 package com.ghanmi.sonostube.sonos
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
-import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
+import java.net.Socket
 import java.net.SocketTimeoutException
 
 /**
- * Finds Sonos players with SSDP (UPnP discovery): an M-SEARCH multicast to 239.255.255.250:1900.
- * Returns the IP addresses of players that answered.
+ * Finds Sonos players on the Wi-Fi network.
+ * 1) SSDP (UPnP M-SEARCH multicast), sent explicitly on the Wi-Fi interface so phones with
+ *    mobile data enabled don't send it out over the cellular link.
+ * 2) Fallback: scan the Wi-Fi subnet for the Sonos control port (1400) — works even when the
+ *    router or the phone's firmware filters multicast.
  */
 class SsdpDiscovery(private val context: Context) {
 
-    suspend fun discover(timeoutMs: Int = 3000): Set<String> = withContext(Dispatchers.IO) {
-        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val lock = wifi.createMulticastLock("sonostube-ssdp").apply {
-            setReferenceCounted(false)
-            acquire()
+    data class WifiInfo(val network: Network, val address: Inet4Address, val prefix: Int, val ifaceName: String?)
+
+    var lastLog: String = ""
+        private set
+
+    fun wifi(): WifiInfo? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val nets = listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()
+        for (n in nets.distinct()) {
+            val caps = cm.getNetworkCapabilities(n) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) continue
+            val lp = cm.getLinkProperties(n) ?: continue
+            val la = lp.linkAddresses.firstOrNull { it.address is Inet4Address } ?: continue
+            return WifiInfo(n, la.address as Inet4Address, la.prefixLength, lp.interfaceName)
         }
+        return null
+    }
+
+    suspend fun discover(timeoutMs: Int = 2500): Set<String> {
+        val info = wifi()
+        if (info == null) { lastLog = "No Wi-Fi network"; return emptySet() }
+        val log = StringBuilder("Phone ${info.address.hostAddress}/${info.prefix} on ${info.ifaceName}. ")
         val found = LinkedHashSet<String>()
         try {
-            DatagramSocket().use { socket ->
-                socket.soTimeout = 400
-                socket.broadcast = true
-                val group = InetAddress.getByName("239.255.255.250")
-                val targets = listOf(
-                    "urn:schemas-upnp-org:device:ZonePlayer:1",
-                    "urn:schemas-upnp-org:device:ZonePlayer:1",
-                )
-                for (st in targets) {
-                    val msg = ("M-SEARCH * HTTP/1.1\r\n" +
-                        "HOST: 239.255.255.250:1900\r\n" +
-                        "MAN: \"ssdp:discover\"\r\n" +
-                        "MX: 1\r\n" +
-                        "ST: $st\r\n\r\n").toByteArray()
-                    socket.send(DatagramPacket(msg, msg.size, group, 1900))
+            found += ssdp(info, timeoutMs)
+            log.append("SSDP: ${found.size}. ")
+        } catch (e: Exception) {
+            log.append("SSDP error: ${e.message}. ")
+        }
+        if (found.isEmpty()) {
+            val scanned = runCatching { scanSubnet(info) }.getOrElse { log.append("Scan error: ${it.message}. "); emptySet() }
+            found += scanned
+            log.append("Port scan: ${scanned.size}.")
+        }
+        lastLog = log.toString()
+        return found
+    }
+
+    private suspend fun ssdp(info: WifiInfo, timeoutMs: Int): Set<String> = withContext(Dispatchers.IO) {
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val lock = wifi.createMulticastLock("sonostube-ssdp").apply { setReferenceCounted(false); acquire() }
+        val found = LinkedHashSet<String>()
+        try {
+            MulticastSocket(null as java.net.SocketAddress?).use { socket ->
+                socket.reuseAddress = true
+                socket.bind(InetSocketAddress(info.address, 0))
+                runCatching { info.network.bindSocket(socket) }
+                info.ifaceName?.let { name ->
+                    runCatching { NetworkInterface.getByName(name)?.let { socket.networkInterface = it } }
                 }
+                socket.timeToLive = 4
+                socket.soTimeout = 300
+                val group = InetAddress.getByName("239.255.255.250")
+                val msg = ("M-SEARCH * HTTP/1.1\r\n" +
+                    "HOST: 239.255.255.250:1900\r\n" +
+                    "MAN: \"ssdp:discover\"\r\n" +
+                    "MX: 1\r\n" +
+                    "ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n").toByteArray()
+                repeat(3) { socket.send(DatagramPacket(msg, msg.size, group, 1900)) }
                 val buf = ByteArray(2048)
                 val deadline = System.currentTimeMillis() + timeoutMs
                 while (System.currentTimeMillis() < deadline) {
@@ -46,11 +98,10 @@ class SsdpDiscovery(private val context: Context) {
                         val pkt = DatagramPacket(buf, buf.size)
                         socket.receive(pkt)
                         val text = String(pkt.data, 0, pkt.length)
-                        if (text.contains("Sonos", ignoreCase = true) || text.contains("ZonePlayer")) {
+                        if (text.contains("Sonos", true) || text.contains("ZonePlayer")) {
                             pkt.address?.hostAddress?.let { found += it }
                         }
                     } catch (_: SocketTimeoutException) {
-                        // keep listening until deadline
                     }
                 }
             }
@@ -58,5 +109,33 @@ class SsdpDiscovery(private val context: Context) {
             if (lock.isHeld) lock.release()
         }
         found
+    }
+
+    /** Probes every host of the Wi-Fi subnet (max /22) for TCP port 1400, the Sonos control port. */
+    private suspend fun scanSubnet(info: WifiInfo): Set<String> = coroutineScope {
+        val ip = info.address.address.fold(0L) { acc, b -> (acc shl 8) or (b.toLong() and 0xff) }
+        val prefix = info.prefix.coerceIn(22, 30)
+        val mask = (0xffffffffL shl (32 - prefix)) and 0xffffffffL
+        val net = ip and mask
+        val count = (1L shl (32 - prefix)) - 2
+        val sem = Semaphore(64)
+        val factory = info.network.socketFactory
+        (1..count).map { i ->
+            async(Dispatchers.IO) {
+                val host = net + i
+                if (host == ip) return@async null
+                val addr = "${(host shr 24) and 0xff}.${(host shr 16) and 0xff}.${(host shr 8) and 0xff}.${host and 0xff}"
+                sem.withPermit {
+                    try {
+                        (factory.createSocket() as Socket).use { s ->
+                            s.connect(InetSocketAddress(addr, 1400), 500)
+                        }
+                        addr
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+            }
+        }.awaitAll().filterNotNull().toSet()
     }
 }

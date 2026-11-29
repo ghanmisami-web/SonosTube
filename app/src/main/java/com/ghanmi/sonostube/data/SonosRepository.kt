@@ -68,6 +68,9 @@ class SonosRepository(
     private val _ytmLinked = MutableStateFlow<Boolean?>(null)
     val ytmLinked: StateFlow<Boolean?> = _ytmLinked.asStateFlow()
 
+    private val _diagnostics = MutableStateFlow("")
+    val diagnostics: StateFlow<String> = _diagnostics.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -91,30 +94,37 @@ class SonosRepository(
 
     fun refresh() = scope.launch { discover() }
 
-    suspend fun discover() {
-        if (!isOnWifi()) {
+    suspend fun discover(extraIp: String? = null) {
+        val wifi = ssdp.wifi()
+        if (wifi == null) {
             _discovery.value = DiscoveryState.NO_WIFI
             _connected.value = false
+            _diagnostics.value = "Phone is not on Wi-Fi"
             return
         }
+        client.soap.useNetwork(wifi.network)
         _discovery.value = DiscoveryState.SEARCHING
         val ips = LinkedHashSet<String>()
-        runCatching { ips += ssdp.discover() }
+        extraIp?.let { ips += it }
         prefs.lastSpeakerIp?.let { ips += it }
-        // Also re-use players we already know (helps when multicast is filtered by the router)
+        // Re-use players we already know (fast path, also when multicast is filtered)
         _groups.value.flatMap { it.members }.forEach { ips += it.ip }
-
-        var topo: List<SonosGroup>? = null
-        for (ip in ips) {
-            topo = runCatching { client.topology(ip) }.getOrNull()
-            if (!topo.isNullOrEmpty()) break
+        var topo = tryTopology(ips)
+        var log = ""
+        if (topo.isNullOrEmpty()) {
+            val found = runCatching { ssdp.discover() }.getOrDefault(emptySet())
+            log = ssdp.lastLog
+            topo = tryTopology(found)
+            if (topo.isNullOrEmpty() && found.isNotEmpty()) log += " Port 1400 open on ${found.joinToString()} but no Sonos reply."
         }
         if (topo.isNullOrEmpty()) {
             _groups.value = emptyList()
             _connected.value = false
             _discovery.value = DiscoveryState.NONE_FOUND
+            _diagnostics.value = log.ifBlank { "Phone ${wifi.address.hostAddress}/${wifi.prefix}" }
             return
         }
+        _diagnostics.value = log
         _groups.value = topo
         _discovery.value = DiscoveryState.FOUND
         val all = topo.flatMap { it.members }
@@ -126,6 +136,20 @@ class SonosRepository(
             _connected.value = true
             checkYtmLink()
         }
+    }
+
+    private suspend fun tryTopology(ips: Collection<String>): List<SonosGroup>? {
+        for (ip in ips) {
+            val t = runCatching { client.topology(ip) }.getOrNull()
+            if (!t.isNullOrEmpty()) return t
+        }
+        return null
+    }
+
+    /** Manual fallback: the user types the speaker IP (Sonos app → Settings → System → About My System). */
+    fun connectByIp(ip: String) = scope.launch {
+        discover(ip.trim())
+        if (_groups.value.isEmpty()) emit("No Sonos speaker answered at ${ip.trim()}")
     }
 
     private suspend fun reloadTopology() {
@@ -145,13 +169,6 @@ class SonosRepository(
     private suspend fun checkYtmLink(force: Boolean = false) {
         val c = selectedGroup()?.coordinator ?: return
         _ytmLinked.value = runCatching { ytm.linkStatus(c, force).linked }.getOrNull()
-    }
-
-    private fun isOnWifi(): Boolean {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     private fun watchNetwork() {

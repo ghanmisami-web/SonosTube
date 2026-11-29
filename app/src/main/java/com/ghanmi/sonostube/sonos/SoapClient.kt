@@ -10,13 +10,24 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** Minimal UPnP SOAP client for the Sonos local control API (http://<ip>:1400). */
-class SoapClient(
-    val http: OkHttpClient = OkHttpClient.Builder()
+class SoapClient {
+    private fun build(network: android.net.Network?): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS)
-        .build(),
-) {
+        .apply { if (network != null) socketFactory(network.socketFactory) }
+        .build()
+
+    @Volatile private var http: OkHttpClient = build(null)
+    @Volatile private var boundNetwork: android.net.Network? = null
+
+    /** Routes all speaker traffic over the Wi-Fi network (phones with mobile data may otherwise pick cellular). */
+    fun useNetwork(network: android.net.Network?) {
+        if (network == boundNetwork) return
+        boundNetwork = network
+        http = build(network)
+    }
+
     private val xmlType = "text/xml; charset=\"utf-8\"".toMediaType()
 
     enum class Service(val path: String, val urn: String) {

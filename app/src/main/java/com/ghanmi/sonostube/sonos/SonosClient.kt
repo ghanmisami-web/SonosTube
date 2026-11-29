@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Speaks the official Sonos local UPnP/SOAP control interface.
  * All transport/queue commands must be sent to the group coordinator.
  */
-class SonosClient(private val soap: SoapClient = SoapClient()) {
+class SonosClient(val soap: SoapClient = SoapClient()) {
 
     private val modelCache = ConcurrentHashMap<String, String>()
 
