@@ -283,19 +283,34 @@ class SonosRepository(
      * are exactly what this household's speakers accept.
      */
     suspend fun learnFromFavorites(favs: List<com.ghanmi.sonostube.sonos.MediaEntry>) {
-        val fav = favs.firstOrNull { f ->
-            f.uri.contains("sid=${YouTubeMusicOnSonos.SID}") && !f.uri.startsWith("x-rincon-cpcontainer") &&
-                (f.metadata.contains("musicTrack") || f.metadata.contains("audioItem"))
-        } ?: return
-        val tpl = ytm.templateFrom(fav.uri) ?: return
-        val desc = Regex("<desc[^>]*>([^<]+)</desc>").find(fav.metadata)?.groupValues?.get(1)
-        if (tpl != prefs.ytmTemplate || desc != prefs.ytmDesc) {
-            prefs.ytmTemplate = tpl
-            prefs.ytmDesc = desc
-            _ytmTemplate.value = tpl
-            _ytmLinked.value = true
-            emit("Learned your Sonos YouTube Music format from Favorites — search playback is ready")
+        for (fav in favs) {
+            val isYtm = fav.uri.contains("sid=${YouTubeMusicOnSonos.SID}") || fav.metadata.contains("${YouTubeMusicOnSonos.SERVICE_TYPE}")
+            if (!isYtm || fav.uri.startsWith("x-rincon-cpcontainer")) continue
+            val tpl = ytm.templateFrom(fav.uri) ?: continue
+            // The 11-char id the favorite uses, so we can swap it everywhere in its metadata too.
+            val id = Regex("(%3a|:)([A-Za-z0-9_-]{11})(?=[.?%&]|$)").findAll(fav.uri).lastOrNull()?.groupValues?.get(2) ?: continue
+            val desc = Regex("<desc[^>]*>([^<]+)</desc>").find(fav.metadata)?.groupValues?.get(1)
+            val mdTpl = fav.metadata.takeIf { it.isNotBlank() }?.replace(id, "{ID}")
+            if (tpl != prefs.ytmTemplate || mdTpl != prefs.ytmMetaTemplate) {
+                prefs.ytmTemplate = tpl
+                prefs.ytmDesc = desc
+                prefs.ytmMetaTemplate = mdTpl
+                _ytmTemplate.value = tpl
+                _ytmLinked.value = true
+                emit("Learned your Sonos YouTube Music format from “${fav.title}”")
+            }
+            return
         }
+    }
+
+    /** Metadata for [t] built from the learned favorite (title/artist swapped), or null. */
+    private fun learnedMeta(t: YtItem): String? {
+        val tpl = prefs.ytmMetaTemplate ?: return null
+        fun esc(x: String) = com.ghanmi.sonostube.sonos.XmlUtil.escape(x)
+        return tpl.replace("{ID}", t.id)
+            .replace(Regex("<dc:title>[^<]*</dc:title>"), "<dc:title>${esc(t.title)}</dc:title>")
+            .replace(Regex("<dc:creator>[^<]*</dc:creator>"), "<dc:creator>${esc(t.subtitle)}</dc:creator>")
+            .replace(Regex("<upnp:albumArtURI>[^<]*</upnp:albumArtURI>"), "<upnp:albumArtURI>${esc("https://i.ytimg.com/vi/${t.id}/hqdefault.jpg")}</upnp:albumArtURI>")
     }
 
     /** Checks every room (not only the selected one) for a YouTube Music track to learn from. */
@@ -394,12 +409,23 @@ class SonosRepository(
      * Adds a YouTube Music track, finding the Sonos account serial (sn) that works for this household.
      * New Sonos firmware no longer publishes it locally, so we try the known one first, then probe.
      */
+    @Volatile private var directPlay = false
+
     private suspend fun addYtm(c: SonosPlayer, t: YtItem, asNext: Boolean): Boolean {
-        if (prefs.ytmTemplate == null) runCatching { learnFromFavorites(client.favorites(c)) }
+        runCatching { learnFromFavorites(client.favorites(c)) }
         val tpl = prefs.ytmTemplate
         if (tpl != null) {
-            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", "", template = tpl, desc = prefs.ytmDesc)
-            client.addToQueue(c, uri, meta, asNext)
+            val (uri, built) = ytm.trackItem(t.id, t.title, t.subtitle, "", "", template = tpl, desc = prefs.ytmDesc)
+            val meta = learnedMeta(t) ?: built
+            try {
+                client.addToQueue(c, uri, meta, asNext)
+            } catch (e: Exception) {
+                // Same way Sonos starts a favorite: set it as the current source (single track).
+                if (asNext) throw e
+                client.setUri(c, uri, meta)
+                client.play(c)
+                directPlay = true
+            }
             return true
         }
         val link = ytm.linkStatus(c)
@@ -429,8 +455,13 @@ class SonosRepository(
         if (tracks.isEmpty()) return@command
         val c = g.coordinator
         val begin = start.coerceIn(0, tracks.lastIndex)
+        directPlay = false
         client.clearQueue(c)
         addYtm(c, tracks[begin], false)
+        if (directPlay) {
+            emit("Playing on ${g.name} (this Sonos only accepts one YouTube Music track at a time)")
+            return@command
+        }
         client.useQueue(c)
         client.play(c)
         lastQueueTrack = -1

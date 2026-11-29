@@ -76,6 +76,9 @@ class AppPrefs(context: Context) {
     var ytmDesc: String?
         get() = prefs.getString("ytm_desc", null)
         set(v) = prefs.edit().putString("ytm_desc", v).apply()
+    var ytmMetaTemplate: String?
+        get() = prefs.getString("ytm_mdtpl", null)
+        set(v) = prefs.edit().putString("ytm_mdtpl", v).apply()
     var recentSearches: List<String>
         get() = prefs.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() }
         set(v) = prefs.edit().putString("recent", v.take(10).joinToString("\n")).apply()

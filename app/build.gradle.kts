@@ -23,8 +23,8 @@ android {
         applicationId = "com.ghanmi.sonostube"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.1.3"
+        versionCode = 9
+        versionName = "1.1.4"
     }
 
     signingConfigs {
