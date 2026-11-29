@@ -23,8 +23,8 @@ android {
         applicationId = "com.ghanmi.sonostube"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.1.2"
+        versionCode = 8
+        versionName = "1.1.3"
     }
 
     signingConfigs {
@@ -62,6 +62,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     lint {
         abortOnError = false

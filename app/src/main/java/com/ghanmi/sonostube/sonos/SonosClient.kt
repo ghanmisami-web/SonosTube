@@ -178,6 +178,18 @@ class SonosClient(val soap: SoapClient = SoapClient()) {
         )
     }
 
+    /** Raw transport info for diagnostics. */
+    suspend fun rawInfo(c: SonosPlayer): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        runCatching { soap.call(av(c), Service.AV_TRANSPORT, "GetPositionInfo", listOf(inst)) }
+            .onSuccess { m -> m.forEach { (k, v) -> out["Pos.$k"] = v } }.onFailure { out["Pos.error"] = it.message ?: "" }
+        runCatching { soap.call(av(c), Service.AV_TRANSPORT, "GetMediaInfo", listOf(inst)) }
+            .onSuccess { m -> m.forEach { (k, v) -> out["Media.$k"] = v } }.onFailure { out["Media.error"] = it.message ?: "" }
+        runCatching { soap.call(av(c), Service.AV_TRANSPORT, "GetTransportInfo", listOf(inst)) }
+            .onSuccess { m -> m.forEach { (k, v) -> out["Transport.$k"] = v } }
+        return out
+    }
+
     // ---------------------------------------------------------------- volume
 
     suspend fun volume(p: SonosPlayer): Int {

@@ -89,7 +89,36 @@ class SonosRepository(
         return _groups.value.firstOrNull { g -> g.members.any { it.uuid == uuid } }
     }
 
-    private fun emit(msg: String) { _messages.tryEmit(msg) }
+    private val errorLog = ArrayDeque<String>()
+    private fun emit(msg: String) {
+        _messages.tryEmit(msg)
+        synchronized(errorLog) { errorLog.addLast(msg); while (errorLog.size > 10) errorLog.removeFirst() }
+    }
+
+    /** Plain-text report of what the speakers actually return, for troubleshooting. */
+    suspend fun diagnosticsReport(): String = buildString {
+        appendLine("SonosTube ${com.ghanmi.sonostube.BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE}")
+        appendLine("YTM template: ${prefs.ytmTemplate} · sn: ${prefs.ytmSerial} · desc: ${prefs.ytmDesc}")
+        for (g in _groups.value) {
+            val c = g.coordinator
+            appendLine("\n== ${g.name} (${c.modelName} ${c.ip}) ==")
+            runCatching { client.rawInfo(c) }.getOrDefault(emptyMap()).forEach { (k, v) ->
+                appendLine("$k: ${v.take(900)}")
+            }
+        }
+        val c = selectedGroup()?.coordinator ?: _groups.value.firstOrNull()?.coordinator
+        if (c != null) {
+            appendLine("\n== Favorites ==")
+            runCatching { client.favorites(c) }.onSuccess { favs ->
+                favs.forEach { f -> appendLine("- ${f.title} | class=${f.upnpClass}\n  uri=${f.uri}\n  md=${f.metadata.take(700)}") }
+            }.onFailure { appendLine("error: ${it.message}") }
+            appendLine("\n== Accounts ==")
+            appendLine(runCatching { client.accountsXml(c).take(1500) }.getOrElse { "error: ${it.message}" })
+        }
+        appendLine("\n== Recent messages ==")
+        synchronized(errorLog) { errorLog.forEach { appendLine("- $it") } }
+        appendLine("\n== Discovery ==\n${_diagnostics.value}")
+    }
 
     // ------------------------------------------------------------ discovery
 
@@ -301,7 +330,13 @@ class SonosRepository(
     }
 
     fun playPause() = command("Play/Pause") { g ->
-        if (_nowPlaying.value.isPlaying) pauseOrStop(g) else client.play(g.coordinator)
+        if (_nowPlaying.value.isPlaying) pauseOrStop(g)
+        else try {
+            client.play(g.coordinator)
+        } catch (e: Exception) {
+            if (e.message?.contains("701") == true) emit("Nothing to play on ${g.name} — pick a song or favorite first")
+            else throw e
+        }
     }
     fun play() = command("Play") { client.play(it.coordinator) }
     fun pause() = command("Pause") { pauseOrStop(it) }

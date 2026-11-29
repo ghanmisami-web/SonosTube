@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ghanmi.sonostube.data.DiscoveryState
+import kotlinx.coroutines.launch
 import com.ghanmi.sonostube.sonos.SonosGroup
 import com.ghanmi.sonostube.sonos.SonosPlayer
 
@@ -203,6 +204,21 @@ fun SpeakersScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),
             )
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            FilledTonalButton(
+                onClick = {
+                    scope.launch {
+                        val text = vm.sonos.diagnosticsReport()
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, text)
+                        }
+                        ctx.startActivity(android.content.Intent.createChooser(send, "Share diagnostics"))
+                    }
+                },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) { Text("Share diagnostics") }
         }
     }
 
