@@ -127,7 +127,7 @@ class SonosRepository(
         }
         _diagnostics.value = log
         _groups.value = topo
-        if (prefs.ytmTemplate == null) scanAllRoomsForYtm()
+        scanAllRoomsForYtm()
         _discovery.value = DiscoveryState.FOUND
         val all = topo.flatMap { it.members }
         val sel = _selectedUuid.value
@@ -249,8 +249,31 @@ class SonosRepository(
         }
     }
 
+    /**
+     * Learns from a YouTube Music *song* saved as a Sonos Favorite: its URI and the account token (desc)
+     * are exactly what this household's speakers accept.
+     */
+    suspend fun learnFromFavorites(favs: List<com.ghanmi.sonostube.sonos.MediaEntry>) {
+        val fav = favs.firstOrNull { f ->
+            f.uri.contains("sid=${YouTubeMusicOnSonos.SID}") && !f.uri.startsWith("x-rincon-cpcontainer") &&
+                (f.metadata.contains("musicTrack") || f.metadata.contains("audioItem"))
+        } ?: return
+        val tpl = ytm.templateFrom(fav.uri) ?: return
+        val desc = Regex("<desc[^>]*>([^<]+)</desc>").find(fav.metadata)?.groupValues?.get(1)
+        if (tpl != prefs.ytmTemplate || desc != prefs.ytmDesc) {
+            prefs.ytmTemplate = tpl
+            prefs.ytmDesc = desc
+            _ytmTemplate.value = tpl
+            _ytmLinked.value = true
+            emit("Learned your Sonos YouTube Music format from Favorites — search playback is ready")
+        }
+    }
+
     /** Checks every room (not only the selected one) for a YouTube Music track to learn from. */
     fun scanAllRoomsForYtm() = scope.launch {
+        groups.value.firstOrNull()?.coordinator?.let { c ->
+            runCatching { learnFromFavorites(client.favorites(c)) }
+        }
         for (g in _groups.value) {
             runCatching { client.nowPlaying(g.coordinator, listOf(g.coordinator)) }
                 .onSuccess { learnYtm(it.trackUri) }
@@ -337,9 +360,10 @@ class SonosRepository(
      * New Sonos firmware no longer publishes it locally, so we try the known one first, then probe.
      */
     private suspend fun addYtm(c: SonosPlayer, t: YtItem, asNext: Boolean): Boolean {
+        if (prefs.ytmTemplate == null) runCatching { learnFromFavorites(client.favorites(c)) }
         val tpl = prefs.ytmTemplate
         if (tpl != null) {
-            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", "", template = tpl)
+            val (uri, meta) = ytm.trackItem(t.id, t.title, t.subtitle, "", "", template = tpl, desc = prefs.ytmDesc)
             client.addToQueue(c, uri, meta, asNext)
             return true
         }
@@ -360,9 +384,8 @@ class SonosRepository(
             }
         }
         throw SonosException(
-            "Sonos refused the track (${lastError?.message}). One-time setup: in the official Sonos app make sure " +
-                "YouTube Music is added, play ANY YouTube Music song on any room, then come back here — SonosTube " +
-                "learns your system's format automatically."
+            "Sonos refused the track (${lastError?.message}). One-time setup: in the official Sonos app open any " +
+                "YouTube Music SONG, tap ••• → Add to Sonos Favorites, then try again here."
         )
     }
 
@@ -394,7 +417,7 @@ class SonosRepository(
 
     suspend fun favorites(): List<MediaEntry> {
         val c = selectedGroup()?.coordinator ?: return emptyList()
-        return client.favorites(c)
+        return client.favorites(c).also { runCatching { learnFromFavorites(it) } }
     }
 
     suspend fun sonosPlaylists(): List<MediaEntry> {

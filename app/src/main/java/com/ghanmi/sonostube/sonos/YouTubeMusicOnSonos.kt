@@ -61,7 +61,7 @@ class YouTubeMusicOnSonos(private val client: SonosClient) {
     /** Queue item for a YouTube Music track (YouTube video id). */
     fun trackItem(
         videoId: String, title: String, artist: String, album: String, serial: String,
-        flags: String = "8224", template: String? = null,
+        flags: String = "8224", template: String? = null, desc: String? = null,
     ): Pair<String, String> {
         val uri = template?.replace("{ID}", videoId)
             ?: "x-sonos-http:track%3a$videoId?sid=$SID&flags=$flags&sn=$serial"
@@ -76,7 +76,7 @@ class YouTubeMusicOnSonos(private val client: SonosClient) {
             "<dc:creator>${XmlUtil.escape(artist)}</dc:creator>" +
             "<upnp:album>${XmlUtil.escape(album.ifBlank { "YouTube Music" })}</upnp:album>" +
             "<upnp:albumArtURI>${XmlUtil.escape("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")}</upnp:albumArtURI>" +
-            "<desc id=\"cdudn\" nameSpace=\"urn:schemas-rinconnetworks-com:metadata-1-0/\">$DESC</desc>" +
+            "<desc id=\"cdudn\" nameSpace=\"urn:schemas-rinconnetworks-com:metadata-1-0/\">${XmlUtil.escape(desc ?: DESC)}</desc>" +
             "</item></DIDL-Lite>"
         return uri to meta
     }
